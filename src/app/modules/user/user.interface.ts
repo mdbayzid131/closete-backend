@@ -45,9 +45,23 @@ export type IUser = {
   verified: boolean;
   authentication?: IAuthentication;
   loginOtp?: ILoginOtp;
-  stripeAccountId?: string;
-  stripePayoutNotifiedAccountId?: string;
-  stripeCustomerId?: string;
+  mamoRecipientId?: string;
+  mamoPayoutNotifiedRecipientId?: string;
+  mamoBankSummary?: {
+    accountHolderName: string;
+    ibanLast4: string;
+    country?: string;
+  };
+  savedCards?: Array<{
+    id: string;
+    brand: string;
+    last4: string;
+    expMonth: number;
+    expYear: number;
+    funding: string;
+    cardHolderName?: string;
+    createdAt?: Date;
+  }>;
 };
 
 export type UserModal = {

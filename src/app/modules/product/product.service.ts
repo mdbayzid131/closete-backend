@@ -157,7 +157,7 @@ const createProductToDB = async (
   await User.findByIdAndUpdate(created.seller, { $min: { sellingStartedAt: created.get('createdAt') || new Date() } })
     .catch(() => undefined);
   const result = await Product.findById(created._id)
-    .populate('seller', 'name image avatar contact phone location country stripeAccountId payoutsEnabled')
+    .populate('seller', 'name image avatar contact phone location country +mamoRecipientId payoutsEnabled')
     .lean();
   invalidateProductCaches(created._id.toString());
   void NotificationEvent.itemListed(
@@ -223,7 +223,7 @@ const getAllProductsFromDB = async (
 
       const [result, meta] = await Promise.all([
         productQuery.modelQuery
-          .populate('seller', 'name image avatar contact phone location country stripeAccountId payoutsEnabled')
+          .populate('seller', 'name image avatar contact phone location country +mamoRecipientId payoutsEnabled')
           .lean(),
         productQuery.getPaginationInfo(),
       ]);
@@ -265,7 +265,7 @@ const getPendingReviewProductsFromDB = async (query: Record<string, unknown>) =>
 
   const [result, meta] = await Promise.all([
     productQuery.modelQuery
-      .populate('seller', 'name email image avatar contact phone location country stripeAccountId')
+      .populate('seller', 'name email image avatar contact phone location country +mamoRecipientId')
       .lean(),
     productQuery.getPaginationInfo(),
   ]);
@@ -421,7 +421,7 @@ const getAllProductsForAdmin = async (query: Record<string, unknown>) => {
 
   const [result, meta] = await Promise.all([
     productQuery.modelQuery
-      .populate('seller', 'name email image avatar contact phone location country stripeAccountId')
+      .populate('seller', 'name email image avatar contact phone location country +mamoRecipientId')
       .populate('buyer', 'name email image avatar contact phone location country address')
       .lean(),
     productQuery.getPaginationInfo(),
@@ -434,7 +434,7 @@ const getProductDetailsFromDB = async (id: string) => {
   const cacheKey = `${PRODUCT_DETAIL_CACHE_PREFIX}${id}`;
   return cache.getOrSet(cacheKey, PRODUCT_DETAIL_CACHE_TTL_MS, async () => {
     const result = await Product.findById(id)
-      .populate('seller', 'name image avatar contact phone location country stripeAccountId payoutsEnabled')
+      .populate('seller', 'name image avatar contact phone location country +mamoRecipientId payoutsEnabled')
       .populate('buyer', 'name image avatar contact phone location country address')
       .lean();
     if (!result) {

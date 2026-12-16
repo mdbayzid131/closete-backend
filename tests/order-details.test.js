@@ -37,7 +37,7 @@ test('verification state distinguishes pending, verified, and failed orders', ()
   assert.equal(getVerificationState('cancelled', false, true).isVerified, true);
 });
 
-test('order details include the UI contract and redact Stripe identifiers', () => {
+test('order details include the UI contract and redact internal payment identifiers', () => {
   const result = buildOrderDetails({
     order: {
       _id: 'order-1',
@@ -71,7 +71,7 @@ test('order details include the UI contract and redact Stripe identifiers', () =
         phone: '+971500000002',
       },
       payment: {
-        provider: 'stripe',
+        provider: 'mamo',
         status: 'paid',
       },
       payoutStatus: 'paid',
@@ -85,7 +85,7 @@ test('order details include the UI contract and redact Stripe identifiers', () =
   assert.equal(result.seller.phone, '+971500000001');
   assert.equal(result.buyer.phone, '+971500000002');
   assert.equal(result.buyer.location, 'Abu Dhabi');
-  assert.equal(result.payment.provider, 'stripe');
+  assert.equal(result.payment.provider, 'mamo');
   assert.equal(result.payment.status, 'paid');
 });
 

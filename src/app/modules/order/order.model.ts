@@ -50,8 +50,10 @@ const orderSchema = new Schema<IOrder>(
       country: { type: String, default: 'UAE' },
     },
     payment: {
-      provider: { type: String, enum: ['stripe'], default: 'stripe' },
+      provider: { type: String, enum: ['mamo'], default: 'mamo' },
       paymentIntentId: { type: String, required: true, unique: true },
+      mamoPaymentId: { type: String },
+      paymentUrl: { type: String },
       status: {
         type: String,
         enum: Object.values(PAYMENT_STATUS),

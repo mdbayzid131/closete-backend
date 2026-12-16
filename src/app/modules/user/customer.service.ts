@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { User } from './user.model';
 import { normalizePagination } from '../../builder/QueryBuilder';
 import { cache } from '../../../helpers/cache';
-import { retrieveConnectedAccount } from '../../../integrations/stripe';
+import { retrieveMamoRecipient } from '../../../integrations/mamo';
 import ApiError from '../../../errors/ApiError';
 import { USER_ROLES } from '../../../enums/user';
 import { NOTIFICATION_TYPE } from '../../../enums/notification';
@@ -41,7 +41,7 @@ const list = async (query: Record<string, unknown>) => {
     { $facet: { count: [{ $count: 'total' }], items: [
       { $skip: (page - 1) * limit }, { $limit: limit },
       { $project: { name: 1, email: 1, phone: 1, contact: 1, location: 1, status: 1, statusReason: 1,
-        failedAuthentications: { $ifNull: ['$failedAuthentications', 0] }, stripeAccountId: 1,
+        failedAuthentications: { $ifNull: ['$failedAuthentications', 0] }, mamoRecipientId: 1,
         firstListedAt: { $ifNull: ['$sellingStartedAt', { $arrayElemAt: ['$selling.firstListedAt', 0] }] },
         counterfeitItems: { $ifNull: [{ $arrayElemAt: ['$counterfeit.count', 0] }, 0] },
         isSeller: { $gt: [{ $size: '$selling' }, 0] }, isBuyer: { $gt: [{ $size: '$buying' }, 0] },
@@ -50,13 +50,13 @@ const list = async (query: Record<string, unknown>) => {
   ]);
   const total = rows[0]?.count[0]?.total ?? 0;
   const items = await Promise.all((rows[0]?.items ?? []).map(async (customer: any) => {
-    const { stripeAccountId, ...safe } = customer;
+    const { mamoRecipientId, ...safe } = customer;
     let payoutStatus = 'not_connected';
-    if (stripeAccountId) {
+    if (mamoRecipientId) {
       try {
-        payoutStatus = await cache.getOrSet(`customers:payout:${stripeAccountId}`, 60_000, async () => {
-          const account = await retrieveConnectedAccount(stripeAccountId);
-          return account.payouts_enabled ? 'verified' : 'verification_required';
+        payoutStatus = await cache.getOrSet(`customers:payout:${mamoRecipientId}`, 60_000, async () => {
+          await retrieveMamoRecipient(mamoRecipientId);
+          return 'verified';
         });
       } catch { payoutStatus = 'unavailable'; }
     }

@@ -88,10 +88,13 @@ const envSchema = z
     AWS_REGION: z.string().min(1),
     AWS_BUCKET_NAME: z.string().min(1),
     AWS_CLOUDFRONT_DOMAIN: z.string().min(1),
-    STRIPE_SECRET_KEY: z.string().min(1),
-    WEBHOOK_SECRET: z.string().min(1),
-    STRIPE_CURRENCY: z.string().length(3).default('aed'),
-    STRIPE_CONNECT_COUNTRY: z.string().length(2).default('US'),
+    MAMO_API_KEY: z.string().min(1),
+    MAMO_BASE_URL: z
+      .string()
+      .url()
+      .default('https://sandbox.dev.business.mamopay.com/manage_api/v1'),
+    MAMO_WEBHOOK_SECRET: z.string().optional().default(''),
+    MAMO_CURRENCY: z.string().length(3).default('AED'),
     API_PUBLIC_URL: z.preprocess(
       val => val || process.env.RENDER_EXTERNAL_URL,
       z.string().url(),
@@ -227,12 +230,12 @@ export default {
     bucketName: env.AWS_BUCKET_NAME,
     cloudfrontDomain: env.AWS_CLOUDFRONT_DOMAIN,
   },
-  stripe: {
-    secretKey: env.STRIPE_SECRET_KEY,
-    webhookSecret: env.WEBHOOK_SECRET,
-    currency: env.STRIPE_CURRENCY.toLowerCase(),
+  mamo: {
+    apiKey: env.MAMO_API_KEY,
+    baseUrl: env.MAMO_BASE_URL.replace(/\/$/, ''),
+    webhookSecret: env.MAMO_WEBHOOK_SECRET,
+    currency: env.MAMO_CURRENCY.toUpperCase(),
     publicUrl: env.API_PUBLIC_URL.replace(/\/$/, ''),
-    connectCountry: env.STRIPE_CONNECT_COUNTRY,
   },
   firebase: {
     serviceAccount: firebaseServiceAccount,

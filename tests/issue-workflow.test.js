@@ -12,7 +12,7 @@ const { User } = require('../dist/app/modules/user/user.model');
 const { UserPenaltyService } = require('../dist/app/modules/user/user-penalty.service');
 const { NotificationEvent } = require('../dist/app/modules/notification/notification.event');
 const { NotificationService } = require('../dist/app/modules/notification/notification.service');
-const stripe = require('../dist/integrations/stripe');
+const mamo = require('../dist/integrations/mamo');
 const { assertIssueStage, issueActions } = require('../dist/app/modules/issue/issue-workflow');
 const { ORDER_STATUS_TRANSITIONS } = require('../dist/app/modules/order/order.constant');
 
@@ -21,7 +21,7 @@ function fixture(t, status) {
   state.order = { _id: new Types.ObjectId(), product: new Types.ObjectId(), buyer: new Types.ObjectId(),
     seller: new Types.ObjectId(), orderNumber: 'CLT-fixture', status,
     price: 2500, sellerPayout: 2200, payoutStatus: 'pending', statusHistory: [],
-    payment: { status: 'paid', paymentIntentId: 'pi_fixture' }, save: async () => {} };
+    payment: { provider: 'mamo', status: 'paid', paymentIntentId: 'MB-LINK-fixture', mamoPaymentId: 'PAY-fixture' }, save: async () => {} };
   state.admin = new Types.ObjectId().toString();
   t.mock.method(Order.collection, 'findOneAndUpdate', async () => ({}));
   t.mock.method(Order.collection, 'updateOne', async () => ({}));
@@ -35,7 +35,7 @@ function fixture(t, status) {
     return state.issue;
   });
   t.mock.method(Product, 'findByIdAndUpdate', async (_id, update) => { state.products.push(update); return {}; });
-  t.mock.method(stripe, 'createRefund', async (...args) => { state.refunds.push(args); return {}; });
+  t.mock.method(mamo, 'createMamoRefund', async (...args) => { state.refunds.push(args); return {}; });
   t.mock.method(UserPenaltyService, 'recordSellerOffence', async (...args) => state.penalties.push(args));
   for (const name of ['authenticationFailed', 'deliveryRejected', 'orderCancellation', 'orderStatusChanged', 'issueResolved', 'deliveryReattempted']) {
     t.mock.method(NotificationEvent, name, async (...args) => state.events.push({ name, args }));
@@ -73,7 +73,7 @@ for (const outcome of ['buyer_cancelled', 'seller_cancelled']) {
     await f.report('cancellation', outcome);
     assert.equal(f.order.status, 'cancelled');
     assert.equal(f.refunds.length, 1);
-    assert.equal(f.refunds[0][2], 2500);
+    assert.equal(f.refunds[0][1], 2500);
     assert.equal(f.order.handlingFeeCharged, 0);
     assert.equal(f.products[0].$set.status, 'live');
     assert.equal(f.order.returnStatus, status === 'reserved' ? 'with_seller' : 'awaiting_return');
@@ -86,7 +86,7 @@ for (const outcome of ['buyer_cancelled', 'seller_cancelled']) {
 test('failed authentication refunds, delists, records exactly one order offence and notifies both parties event', async t => {
   const f = fixture(t, 'collected');
   await f.report('verification_failed', 'authentication_failed');
-  assert.equal(f.refunds[0][2], 2500);
+  assert.equal(f.refunds[0][1], 2500);
   assert.equal(f.products[0].$set.status, 'rejected');
   assert.equal(f.penalties[0][2], f.order._id.toString());
   assert.deepEqual(f.events.map(e => e.name), ['authenticationFailed']);
@@ -106,7 +106,7 @@ test('condition mismatch cancels and refunds immediately', async t => {
 test('buyer changes mind at doorstep: refund without relisting or seller offence', async t => {
   const f = fixture(t, 'dispatched');
   await f.report('buyer_refused', 'buyer_changed_mind');
-  assert.equal(f.refunds[0][2], 2500);
+  assert.equal(f.refunds[0][1], 2500);
   assert.equal(f.order.returnStatus, 'awaiting_return');
   assert.equal(f.products[0].$set.status, 'live');
   assert.deepEqual(f.penalties, []);
@@ -132,10 +132,10 @@ test('two admin mutations cannot hold the order lease at once', async t => {
   assert.equal(f.refunds.length, 0);
 });
 
-test('failed refund leaves an actionable issue and the retry uses the same order refund key', async t => {
+test('failed refund leaves an actionable issue and the retry uses the same Mamo payment ID', async t => {
   const f = fixture(t, 'collected');
   const attempts = [];
-  t.mock.method(stripe, 'createRefund', async (...args) => {
+  t.mock.method(mamo, 'createMamoRefund', async (...args) => {
     attempts.push(args);
     if (attempts.length === 1) throw new Error('Temporary provider failure');
     return {};
@@ -147,7 +147,7 @@ test('failed refund leaves an actionable issue and the retry uses the same order
   assert.ok(f.order.activeIssue);
   await f.report('cancellation', 'seller_cancelled');
   assert.equal(attempts.length, 2);
-  assert.equal(attempts[0][1], attempts[1][1]);
+  assert.equal(attempts[0][0], attempts[1][0]);
   assert.equal(f.order.payment.status, 'refunded');
   assert.equal(f.issue.resolved, true);
 });

@@ -14,6 +14,12 @@ const createSetupIntentZodSchema = z.object({
   body: z.object({}).strict().optional(),
 });
 
+const confirmMamoCardZodSchema = z.object({
+  body: z.object({
+    transactionId: z.string().trim().min(3),
+  }),
+});
+
 const deletePaymentMethodZodSchema = z.object({
   params: z.object({
     id: z.string().refine(isValidPaymentMethodId, {
@@ -25,5 +31,6 @@ const deletePaymentMethodZodSchema = z.object({
 export const PaymentMethodValidation = {
   listPaymentMethodsZodSchema,
   createSetupIntentZodSchema,
+  confirmMamoCardZodSchema,
   deletePaymentMethodZodSchema,
 };

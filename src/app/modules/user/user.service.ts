@@ -65,8 +65,10 @@ const toUserProfile = (user: unknown) => {
   delete value.password;
   delete value.authentication;
   delete value.loginOtp;
-  delete value.stripeAccountId;
-  delete value.stripeCustomerId;
+  delete value.mamoRecipientId;
+  delete value.mamoPayoutNotifiedRecipientId;
+  delete value.mamoBankSummary;
+  delete value.savedCards;
   delete value.__v;
 
   let location = typeof value.location === 'string' ? value.location : null;
@@ -256,7 +258,7 @@ const getProfileStatsFromDB = async (userId: string) => {
     closetValue: Number((closet[0]?.closetValue ?? 0).toFixed(2)),
     totalSalesValue: Number((sales[0]?.totalSalesValue ?? 0).toFixed(2)),
     totalEarnings: Number((sales[0]?.totalEarnings ?? 0).toFixed(2)),
-    currency: config.stripe.currency.toUpperCase(),
+    currency: config.mamo.currency.toUpperCase(),
   };
 };
 

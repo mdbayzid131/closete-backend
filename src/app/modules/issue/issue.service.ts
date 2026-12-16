@@ -1,4 +1,4 @@
-﻿import { Types } from 'mongoose';
+import { Types } from 'mongoose';
 import ApiError from '../../../errors/ApiError';
 import { Issue } from './issue.model';
 import { Order } from '../order/order.model';
@@ -121,8 +121,8 @@ const enrich = (issue: any) => {
     : null;
   const safeSeller = seller
     ? (() => {
-        const { stripeAccountId, ...publicSeller } = seller;
-        return { ...publicSeller, payoutsEnabled: Boolean(stripeAccountId) };
+        const { mamoRecipientId, ...publicSeller } = seller;
+        return { ...publicSeller, payoutsEnabled: Boolean(mamoRecipientId) };
       })()
     : issue.seller;
 
@@ -134,13 +134,13 @@ const enrich = (issue: any) => {
 };
 const getIssues = async () => {
   const issues = await Issue.find().sort({ createdAt: -1 }).populate('order').populate('product')
-    .populate('seller', 'name email phone contact location +stripeAccountId').populate('buyer', 'name email phone contact location')
+    .populate('seller', 'name email phone contact location +mamoRecipientId').populate('buyer', 'name email phone contact location')
     .populate('admin', 'name').lean();
   return issues.map(enrich);
 };
 const getIssueById = async (id: string) => {
   const issue = await Issue.findById(id).populate('order').populate('product')
-    .populate('seller', 'name email phone contact location +stripeAccountId').populate('buyer', 'name email phone contact location').lean();
+    .populate('seller', 'name email phone contact location +mamoRecipientId').populate('buyer', 'name email phone contact location').lean();
   if (!issue) throw new ApiError(404, 'Issue not found');
   return enrich(issue);
 };

@@ -9,7 +9,7 @@ const { OrderService } = require('../dist/app/modules/order/order.service');
 const { Order } = require('../dist/app/modules/order/order.model');
 const { Product } = require('../dist/app/modules/product/product.model');
 const { NotificationEvent } = require('../dist/app/modules/notification/notification.event');
-const stripe = require('../dist/integrations/stripe');
+const mamo = require('../dist/integrations/mamo');
 
 test('buyer and seller histories exclude abandoned wallets but retain genuine cancellations', () => {
   const rows = [
@@ -31,13 +31,13 @@ test('unpaid wallet cancellation releases the item without cancellation or wishl
   const buyer = new Types.ObjectId();
   const order = {
     _id: new Types.ObjectId(), buyer, product: new Types.ObjectId(), status: 'pending_payment',
-    payment: { status: 'pending', paymentIntentId: 'pi_pending' },
+    payment: { provider: 'mamo', status: 'pending', paymentIntentId: 'MB-LINK-pending' },
   };
   t.mock.method(Order, 'findById', async () => order);
   t.mock.method(Order, 'findOneAndUpdate', async () => ({ ...order, status: 'cancelled' }));
   const release = t.mock.method(Product, 'findOneAndUpdate', async () => ({ status: 'live' }));
-  const cancel = t.mock.method(stripe, 'cancelPaymentIntent', async () => ({}));
-  const refund = t.mock.method(stripe, 'createRefund', async () => ({}));
+  const cancel = t.mock.method(mamo, 'deactivateMamoPaymentLink', async () => ({}));
+  const refund = t.mock.method(mamo, 'createMamoRefund', async () => ({}));
   const notify = t.mock.method(NotificationEvent, 'orderStatusChanged', async () => {});
   const wishlist = t.mock.method(NotificationEvent, 'wishlistAvailabilityChanged', async () => {});
   await OrderService.cancelOrder(order._id.toString(), buyer.toString());
@@ -53,11 +53,11 @@ test('paid cancellations still refund the buyer and notify the order parties', a
   const order = {
     _id: new Types.ObjectId(), buyer, product: new Types.ObjectId(), status: 'reserved',
     seller: new Types.ObjectId(), price: 100, sellerPayout: 88, orderNumber: 'CLT-test',
-    payment: { status: 'paid', paymentIntentId: 'pi_paid' }, statusHistory: [], save: async () => {},
+    payment: { provider: 'mamo', status: 'paid', paymentIntentId: 'MB-LINK-paid', mamoPaymentId: 'PAY-paid' }, statusHistory: [], save: async () => {},
   };
   t.mock.method(Order, 'findById', async () => order);
   t.mock.method(Product, 'findByIdAndUpdate', async () => ({ status: 'live' }));
-  const refund = t.mock.method(stripe, 'createRefund', async () => ({}));
+  const refund = t.mock.method(mamo, 'createMamoRefund', async () => ({}));
   t.mock.method(Order.collection, 'findOneAndUpdate', async () => ({}));
   t.mock.method(Order.collection, 'updateOne', async () => ({}));
   t.mock.method(require('../dist/app/modules/issue/issue.model').Issue, 'exists', async () => null);

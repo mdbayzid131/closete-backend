@@ -39,7 +39,8 @@ export const toSavedCard = (
 };
 
 export const isValidPaymentMethodId = (value: string) =>
-  /^pm_[A-Za-z0-9_]+$/.test(value) && value.length <= 255;
+  /^(pm_[A-Za-z0-9_]+|(CARD|card)[-_][A-Za-z0-9_-]+)$/.test(value) &&
+  value.length <= 255;
 
 export const isValidClientIdempotencyKey = (value: string) =>
   value.length >= 1 &&

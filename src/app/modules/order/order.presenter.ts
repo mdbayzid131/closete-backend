@@ -261,7 +261,7 @@ export const buildOrderDetails = ({
       country: deliveryDetails.country ?? 'UAE',
     },
     payment: {
-      provider: value.payment?.provider ?? 'stripe',
+      provider: value.payment?.provider ?? 'mamo',
       status: value.payment?.status ?? 'paid',
       payoutStatus: value.payoutStatus ?? 'pending',
     },

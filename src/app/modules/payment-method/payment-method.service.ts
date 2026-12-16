@@ -1,57 +1,22 @@
 import { StatusCodes } from 'http-status-codes';
+import config from '../../../config';
 import ApiError from '../../../errors/ApiError';
 import {
-  createCardSetupIntent,
-  createStripeCustomer,
-  detachPaymentMethod as detachStripePaymentMethod,
-  listCustomerCardPaymentMethods,
-  retrieveCustomerPaymentMethod,
-  retrieveStripeCustomer,
-} from '../../../integrations/stripe';
-import { errorLogger } from '../../../shared/logger';
+  createMamoPaymentLink,
+  MamoPaymentResponse,
+  retrieveMamoPayment,
+} from '../../../integrations/mamo';
 import { User } from '../user/user.model';
-import {
-  createSetupIntentIdempotencyKey,
-  isPaymentMethodOwnedByCustomer,
-  isValidClientIdempotencyKey,
-  toSavedCard,
-} from './payment-method.util';
 
 type IListPaymentMethodsQuery = {
   limit?: unknown;
   startingAfter?: unknown;
 };
 
-type IStripeErrorDetails = {
-  code?: unknown;
-  type?: unknown;
-  statusCode?: unknown;
-};
-
-const throwPaymentProviderError = (
-  operation: string,
-  error: unknown,
-  notFoundMessage?: string,
-): never => {
-  const details = error as IStripeErrorDetails;
-  if (details?.code === 'resource_missing' && notFoundMessage) {
-    throw new ApiError(StatusCodes.NOT_FOUND, notFoundMessage);
-  }
-
-  errorLogger.error(`[PAYMENT_METHOD] ${operation} failed`, {
-    type: typeof details?.type === 'string' ? details.type : undefined,
-    code: typeof details?.code === 'string' ? details.code : undefined,
-    statusCode:
-      typeof details?.statusCode === 'number' ? details.statusCode : undefined,
-  });
-  throw new ApiError(
-    StatusCodes.BAD_GATEWAY,
-    'Payment provider is temporarily unavailable',
+const assertEligibleUser = async (userId: string) => {
+  const user = await User.findById(userId).select(
+    '_id name email status verified +savedCards',
   );
-};
-
-const getEligibleUser = async (userId: string) => {
-  const user = await User.findById(userId).select('+stripeCustomerId');
   if (!user) {
     throw new ApiError(StatusCodes.UNAUTHORIZED, 'User account not found');
   }
@@ -64,145 +29,144 @@ const getEligibleUser = async (userId: string) => {
   return user;
 };
 
-const getOrCreateCustomerId = async (userId: string) => {
-  const user = await getEligibleUser(userId);
-  if (user.stripeCustomerId) {
-    try {
-      const existing = await retrieveStripeCustomer(user.stripeCustomerId);
-      if (existing && !('deleted' in existing && existing.deleted)) {
-        return user.stripeCustomerId;
-      }
-    } catch {
-      errorLogger.warn(
-        `[PAYMENT_METHOD] stripeCustomerId ${user.stripeCustomerId} not found in Stripe. Auto-creating new customer.`,
-      );
-    }
-  }
+const parseCardBrand = (rawType?: string | null): string => {
+  const upper = String(rawType || '').toUpperCase();
+  if (upper.includes('VISA')) return 'Visa';
+  if (upper.includes('MASTER')) return 'Mastercard';
+  if (upper.includes('AMEX') || upper.includes('AMERICAN')) return 'Amex';
+  if (upper.includes('MADA')) return 'Mada';
+  return rawType ? rawType.trim() : 'Card';
+};
 
-  let customerId: string;
-  try {
-    const customer = await createStripeCustomer(userId, user.email, user.name);
-    customerId = customer.id;
-  } catch (error) {
-    return throwPaymentProviderError('create customer', error);
-  }
+const parseFunding = (rawType?: string | null): string => {
+  const upper = String(rawType || '').toUpperCase();
+  if (upper.includes('DEBIT')) return 'debit';
+  if (upper.includes('PREPAID')) return 'prepaid';
+  return 'credit';
+};
 
-  const updatedUser = await User.findByIdAndUpdate(
-    userId,
-    { $set: { stripeCustomerId: customerId } },
-    { new: true },
-  ).select('+stripeCustomerId');
+const saveCardFromMamoPayment = async (
+  userId: string,
+  mamoPayment: MamoPaymentResponse,
+) => {
+  const pm = mamoPayment.payment_method;
+  const cardId = pm?.card_id ? String(pm.card_id).trim() : '';
+  const last4 = pm?.card_last4 ? String(pm.card_last4).trim() : '';
+  if (!cardId || !last4) return null;
 
-  if (updatedUser?.stripeCustomerId) return updatedUser.stripeCustomerId;
+  const expMonth = Number(pm?.card_expiry_month) || 12;
+  const rawYear = Number(pm?.card_expiry_year) || 2030;
+  const expYear = rawYear < 100 ? 2000 + rawYear : rawYear;
 
-  return customerId;
+  const cardRecord = {
+    id: cardId,
+    brand: parseCardBrand(pm?.type),
+    last4,
+    expMonth,
+    expYear,
+    funding: parseFunding(pm?.type),
+    cardHolderName: pm?.card_holder_name || undefined,
+    createdAt: new Date(),
+  };
+
+  await User.findByIdAndUpdate(userId, {
+    $pull: { savedCards: { id: cardId } },
+  });
+  await User.findByIdAndUpdate(userId, {
+    $push: { savedCards: cardRecord },
+  });
+
+  return cardRecord;
 };
 
 const getPaymentMethods = async (
   userId: string,
   query: IListPaymentMethodsQuery,
 ) => {
-  const user = await getEligibleUser(userId);
-  if (!user.stripeCustomerId) {
-    return { paymentMethods: [], hasMore: false, nextCursor: null };
-  }
-
+  const user = await assertEligibleUser(userId);
   const limit = Number(query.limit) || 20;
-  const startingAfter =
-    typeof query.startingAfter === 'string' ? query.startingAfter : undefined;
+  const cards = (user.savedCards ?? []).slice(0, limit).map(card => ({
+    id: card.id,
+    brand: card.brand,
+    last4: card.last4,
+    expMonth: card.expMonth,
+    expYear: card.expYear,
+    funding: card.funding,
+  }));
 
-  try {
-    const paymentMethods = await listCustomerCardPaymentMethods(
-      user.stripeCustomerId,
-      limit,
-      startingAfter,
-    );
-    const cards = paymentMethods.data
-      .map(toSavedCard)
-      .filter((card): card is NonNullable<typeof card> => card !== null);
-
-    return {
-      paymentMethods: cards,
-      hasMore: paymentMethods.has_more,
-      nextCursor:
-        paymentMethods.has_more && cards.length > 0
-          ? cards[cards.length - 1].id
-          : null,
-    };
-  } catch (error: any) {
-    if (error?.code === 'resource_missing' || error?.statusCode === 404) {
-      return { paymentMethods: [], hasMore: false, nextCursor: null };
-    }
-    return throwPaymentProviderError('list cards', error);
-  }
+  return { paymentMethods: cards, hasMore: false, nextCursor: null };
 };
 
 const createSetupIntent = async (
   userId: string,
-  clientIdempotencyKey?: string,
+  _clientIdempotencyKey?: string,
 ) => {
+  const user = await assertEligibleUser(userId);
+  const nameParts = (user.name || '').trim().split(/\s+/);
+  const returnBase = `${config.mamo.publicUrl}/api/v1/payment/mamo`;
+
+  const link = await createMamoPaymentLink({
+    title: 'Save Card',
+    description: 'Verify and save your card securely with Mamo Pay (0.00 AED)',
+    amount: 0,
+    currency: config.mamo.currency,
+    returnUrl: `${returnBase}/return?purpose=save_card`,
+    failureReturnUrl: `${returnBase}/failure?purpose=save_card`,
+    externalId: `SAVE-CARD-${userId}-${Date.now()}`,
+    customData: { purpose: 'save_card', userId },
+    email: user.email,
+    firstName: nameParts[0] || undefined,
+    lastName: nameParts.slice(1).join(' ') || undefined,
+    saveCard: 'required',
+  });
+
+  return {
+    paymentUrl: link.payment_url,
+    paymentLinkId: link.id,
+  };
+};
+
+const confirmMamoCard = async (userId: string, transactionId: string) => {
+  await assertEligibleUser(userId);
+  const payment = await retrieveMamoPayment(transactionId);
+  const status = String(payment.status || '').toLowerCase();
   if (
-    clientIdempotencyKey !== undefined &&
-    !isValidClientIdempotencyKey(clientIdempotencyKey)
+    status !== 'captured' &&
+    status !== 'card_verified' &&
+    status !== 'authorized'
   ) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, 'Invalid Idempotency-Key header');
-  }
-
-  const customerId = await getOrCreateCustomerId(userId);
-  const idempotencyKey = createSetupIntentIdempotencyKey(
-    userId,
-    clientIdempotencyKey,
-  );
-
-  try {
-    const setupIntent = await createCardSetupIntent(
-      customerId,
-      userId,
-      idempotencyKey,
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      `Card verification was not completed (${payment.status})`,
     );
-    if (!setupIntent.client_secret) {
-      throw new Error('Stripe SetupIntent did not include a client secret');
-    }
-    return { clientSecret: setupIntent.client_secret };
-  } catch (error) {
-    return throwPaymentProviderError('create setup intent', error);
   }
+
+  const savedCard = await saveCardFromMamoPayment(userId, payment);
+  if (!savedCard) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      'Mamo Pay did not return a saved card token for this verification',
+    );
+  }
+
+  return savedCard;
 };
 
 const deletePaymentMethod = async (
   userId: string,
   paymentMethodId: string,
 ) => {
-  const user = await getEligibleUser(userId);
-  if (!user.stripeCustomerId) {
-    throw new ApiError(StatusCodes.NOT_FOUND, 'Payment method not found');
-  }
-
-  try {
-    const paymentMethod = await retrieveCustomerPaymentMethod(
-      user.stripeCustomerId,
-      paymentMethodId,
-    );
-    if (
-      paymentMethod.type !== 'card' ||
-      !isPaymentMethodOwnedByCustomer(paymentMethod, user.stripeCustomerId)
-    ) {
-      throw new ApiError(StatusCodes.NOT_FOUND, 'Payment method not found');
-    }
-    await detachStripePaymentMethod(paymentMethodId);
-  } catch (error) {
-    if (error instanceof ApiError) throw error;
-    return throwPaymentProviderError(
-      'delete card',
-      error,
-      'Payment method not found',
-    );
-  }
+  await assertEligibleUser(userId);
+  await User.findByIdAndUpdate(userId, {
+    $pull: { savedCards: { id: paymentMethodId } },
+  });
+  return { deleted: true };
 };
 
 export const PaymentMethodService = {
   getPaymentMethods,
   createSetupIntent,
+  confirmMamoCard,
+  saveCardFromMamoPayment,
   deletePaymentMethod,
-  getOrCreateCustomerId,
 };

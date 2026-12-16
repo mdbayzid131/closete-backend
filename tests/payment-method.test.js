@@ -63,7 +63,7 @@ test('payment method ownership accepts only the authenticated customer', () => {
   );
 });
 
-test('Stripe payment method IDs and client idempotency keys are bounded', () => {
+test('Saved payment method IDs and client idempotency keys are bounded', () => {
   assert.equal(isValidPaymentMethodId('pm_card_visa'), true);
   assert.equal(isValidPaymentMethodId('../pm_card_visa'), false);
   assert.equal(isValidPaymentMethodId('pi_not_a_payment_method'), false);

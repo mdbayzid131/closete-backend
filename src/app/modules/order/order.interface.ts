@@ -28,8 +28,10 @@ export type IOrderStatusHistory = {
 }
 
 export type IOrderPayment = {
-  provider: 'stripe';
+  provider: 'mamo';
   paymentIntentId: string;
+  mamoPaymentId?: string;
+  paymentUrl?: string;
   status: PAYMENT_STATUS;
 }
 

@@ -66,7 +66,7 @@ const getProductContext = async (productId: string, fallbackPrice = 0) => {
     return {
       name: product?.name ?? 'item',
       price: Number(product?.price ?? fallbackPrice),
-      currency: config.stripe.currency.toUpperCase(),
+      currency: config.mamo.currency.toUpperCase(),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
@@ -74,7 +74,7 @@ const getProductContext = async (productId: string, fallbackPrice = 0) => {
     return {
       name: 'item',
       price: fallbackPrice,
-      currency: config.stripe.currency.toUpperCase(),
+      currency: config.mamo.currency.toUpperCase(),
     };
   }
 };

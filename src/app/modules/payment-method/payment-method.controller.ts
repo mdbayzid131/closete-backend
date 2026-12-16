@@ -28,7 +28,21 @@ const createSetupIntent = catchAsync(async (req: Request, res: Response) => {
   sendResponse(res, {
     success: true,
     statusCode: StatusCodes.CREATED,
-    message: 'Setup intent created successfully',
+    message: 'Card verification link created successfully',
+    data: result,
+  });
+});
+
+const confirmMamoCard = catchAsync(async (req: Request, res: Response) => {
+  const result = await PaymentMethodService.confirmMamoCard(
+    (req.user as JwtPayload).id,
+    String(req.body.transactionId),
+  );
+
+  sendResponse(res, {
+    success: true,
+    statusCode: StatusCodes.OK,
+    message: 'Card saved successfully',
     data: result,
   });
 });
@@ -50,5 +64,6 @@ const deletePaymentMethod = catchAsync(async (req: Request, res: Response) => {
 export const PaymentMethodController = {
   getPaymentMethods,
   createSetupIntent,
+  confirmMamoCard,
   deletePaymentMethod,
 };

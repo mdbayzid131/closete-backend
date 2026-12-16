@@ -12,6 +12,12 @@ router.post(
   auth(USER_ROLES.USER),
   PaymentController.createOnboardingLink,
 );
+router.post(
+  '/mamo/recipient',
+  authLimiter,
+  auth(USER_ROLES.USER),
+  PaymentController.createOnboardingLink,
+);
 router.get(
   '/connect/status',
   auth(USER_ROLES.USER),
@@ -22,7 +28,12 @@ router.delete(
   auth(USER_ROLES.USER),
   PaymentController.disconnectAccount,
 );
-router.get('/connect/return', PaymentController.connectReturn);
-router.get('/connect/refresh', PaymentController.connectRefresh);
+router.post(
+  '/mamo/verify/:orderId',
+  auth(USER_ROLES.USER),
+  PaymentController.verifyMamoOrderPayment,
+);
+router.get('/mamo/return', PaymentController.mamoReturn);
+router.get('/mamo/failure', PaymentController.mamoFailure);
 
 export const PaymentRoutes = router;

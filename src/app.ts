@@ -54,11 +54,16 @@ app.use(
 // skipped by the middleware's content-type filter.
 app.use(compression({ threshold: 1_024 }));
 
-//Stripe webhook needs the raw request body, must be registered before express.json()
+//Mamo webhooks need the raw request body, must be registered before express.json()
 app.post(
-  '/api/v1/payment/webhook',
+  '/api/v1/payment/mamo/webhook',
   express.raw({ type: 'application/json' }),
-  PaymentController.stripeWebhook,
+  PaymentController.mamoWebhook,
+);
+app.post(
+  '/api/v1/webhooks/mamo',
+  express.raw({ type: 'application/json' }),
+  PaymentController.mamoWebhook,
 );
 
 //body parser

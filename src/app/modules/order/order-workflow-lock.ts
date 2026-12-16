@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { Order } from './order.model';
 import ApiError from '../../../errors/ApiError';
 
-/** Cross-process exclusion before payment/status side effects. Stripe also has
+/** Cross-process exclusion before payment/status side effects. Mamo Pay also has
  * a stable per-order idempotency key so an interrupted refund can be retried. */
 export const withOrderWorkflowLock = async <T>(id: string, run: () => Promise<T>): Promise<T> => {
   const token = randomUUID();

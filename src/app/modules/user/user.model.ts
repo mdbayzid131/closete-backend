@@ -128,17 +128,37 @@ const userSchema = new Schema<IUser, UserModal>(
       type: Boolean,
       default: false,
     },
-    stripeAccountId: {
+    mamoRecipientId: {
       type: String,
       unique: true,
       sparse: true,
       select: false,
     },
-    stripePayoutNotifiedAccountId: { type: String, select: false },
-    stripeCustomerId: {
-      type: String,
-      unique: true,
-      sparse: true,
+    mamoPayoutNotifiedRecipientId: { type: String, select: false },
+    mamoBankSummary: {
+      type: {
+        accountHolderName: { type: String, required: true },
+        ibanLast4: { type: String, required: true },
+        country: { type: String, default: 'AE' },
+      },
+      _id: false,
+      select: false,
+    },
+    savedCards: {
+      type: [
+        {
+          id: { type: String, required: true },
+          brand: { type: String, default: 'Card' },
+          last4: { type: String, required: true },
+          expMonth: { type: Number, default: 12 },
+          expYear: { type: Number, default: 2030 },
+          funding: { type: String, default: 'credit' },
+          cardHolderName: { type: String },
+          createdAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+      _id: false,
       select: false,
     },
     authentication: {

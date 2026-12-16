@@ -77,7 +77,7 @@ test('security tokens have sufficient entropy and are unique', () => {
   for (const token of tokens) assert.equal(token.length >= 32, true);
 });
 
-test('Stripe amounts are converted to integer minor units', () => {
+test('Currency amounts are converted to integer minor units', () => {
   assert.equal(toMinorUnits(10.99), 1099);
   assert.equal(toMinorUnits(0.1 + 0.2), 30);
 });

@@ -7,13 +7,14 @@ import { OrderService } from './order.service';
 
 const checkoutOrder = catchAsync(async (req: Request, res: Response) => {
   const user = req.user as any;
-  const { deliveryDetails, note } = req.body;
+  const { deliveryDetails, note, savedCardId } = req.body;
 
   const result = await OrderService.checkoutOrder(
     req.params.productId,
     user.id,
     deliveryDetails,
     note,
+    typeof savedCardId === 'string' ? savedCardId : undefined,
   );
 
   sendResponse(res, {

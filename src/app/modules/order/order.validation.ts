@@ -10,6 +10,7 @@ const checkoutZodSchema = z.object({
       country: z.string().optional().default('UAE'),
     }),
     note: z.string().trim().max(1000).optional(),
+    savedCardId: z.string().trim().optional(),
   }),
 });
 
@@ -26,6 +27,7 @@ const updateOrderStatusZodSchema = z.object({
 const reportMissedCollectionZodSchema = z.object({
   body: z.object({
     note: z.string().trim().max(1000).optional(),
+    savedCardId: z.string().trim().optional(),
   }),
 });
 

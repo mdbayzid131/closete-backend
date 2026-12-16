@@ -16,16 +16,14 @@ import { USER_ROLES } from '../../../enums/user';
 import { ISSUE_TYPE } from '../../../enums/issue';
 import ApiError from '../../../errors/ApiError';
 import {
-  cancelPaymentIntent,
-  createPaymentIntent,
-  createRefund,
-  reverseSellerTransfer,
-  stripeClient,
-} from '../../../integrations/stripe';
-import {
-  createSellerTransfer,
-  retrieveConnectedAccount,
-} from '../../../integrations/stripe';
+  chargeMamoSavedCard,
+  createMamoPaymentLink,
+  createMamoPayout,
+  createMamoRefund,
+  deactivateMamoPaymentLink,
+  retrieveMamoPayment,
+  retrieveMamoPaymentLink,
+} from '../../../integrations/mamo';
 import { logger } from '../../../shared/logger';
 import QueryBuilder, { normalizePagination } from '../../builder/QueryBuilder';
 import { Product } from '../product/product.model';
@@ -118,11 +116,42 @@ const syncBuyerProfileFromDelivery = async (
   }
 };
 
+const createOrderPaymentLink = async (params: {
+  orderNumber: string;
+  productId: string;
+  productName?: string;
+  price: number;
+  buyerId: string;
+  buyerName?: string;
+  buyerEmail?: string;
+}) => {
+  const nameParts = (params.buyerName || '').trim().split(/\s+/);
+  const returnBase = `${config.mamo.publicUrl}/api/v1/payment/mamo`;
+  return createMamoPaymentLink({
+    title: `Order ${params.orderNumber}`,
+    description: params.productName ? `Closete: ${params.productName}` : undefined,
+    amount: params.price,
+    currency: config.mamo.currency,
+    returnUrl: `${returnBase}/return?orderNumber=${encodeURIComponent(params.orderNumber)}`,
+    failureReturnUrl: `${returnBase}/failure?orderNumber=${encodeURIComponent(params.orderNumber)}`,
+    externalId: params.orderNumber,
+    customData: {
+      orderNumber: params.orderNumber,
+      productId: params.productId,
+      buyerId: params.buyerId,
+    },
+    email: params.buyerEmail,
+    firstName: nameParts[0] || undefined,
+    lastName: nameParts.slice(1).join(' ') || undefined,
+  });
+};
+
 const checkoutOrder = async (
   productId: string,
   buyerId: string,
   deliveryDetails: IDeliveryDetails,
   note?: string,
+  savedCardId?: string,
 ) => {
   const product = await Product.findById(productId);
   if (!product) {
@@ -187,25 +216,23 @@ const checkoutOrder = async (
       }).sort({ createdAt: -1 });
 
       if (existingOrder) {
-        let paymentIntent: any;
-        if (existingOrder.payment?.paymentIntentId) {
+        let existingLink: Awaited<ReturnType<typeof retrieveMamoPaymentLink>> | undefined;
+        if (
+          existingOrder.payment?.provider === 'mamo' &&
+          existingOrder.payment?.paymentIntentId
+        ) {
           try {
-            paymentIntent = await stripeClient.paymentIntents.retrieve(
+            existingLink = await retrieveMamoPaymentLink(
               existingOrder.payment.paymentIntentId,
             );
           } catch (e) {
-            logger.warn('Failed to retrieve existing payment intent for re-entrant checkout', e);
+            logger.warn('Failed to retrieve existing Mamo payment link for re-entrant checkout', e);
           }
         }
 
         const newExpiry = new Date(Date.now() + 15 * 60 * 1000);
 
-        // If existing PaymentIntent is still valid and uncompleted
-        if (
-          paymentIntent &&
-          paymentIntent.status !== 'canceled' &&
-          paymentIntent.status !== 'succeeded'
-        ) {
+        if (existingLink && existingLink.active && existingLink.payment_url) {
           await Product.findByIdAndUpdate(product._id, {
             $set: { reservationExpiresAt: newExpiry },
           });
@@ -220,25 +247,28 @@ const checkoutOrder = async (
 
           await syncBuyerProfileFromDelivery(buyerId, deliveryDetails);
 
-          return { order: existingOrder, clientSecret: paymentIntent.client_secret };
+          return {
+            order: existingOrder,
+            paymentUrl: existingLink.payment_url,
+            paymentLinkId: existingLink.id,
+          };
         }
 
-        // If PaymentIntent was canceled or failed, create a fresh PaymentIntent for the same order
-        const customerId = await PaymentMethodService.getOrCreateCustomerId(buyerId);
-        const refreshedPaymentIntent = await createPaymentIntent(
-          product.price,
-          {
-            orderNumber: existingOrder.orderNumber,
-            productId: String(product._id),
-            buyerId,
-          },
-          `checkout:${existingOrder.orderNumber}:${Date.now()}`,
-          customerId,
-        );
+        const buyer = await User.findById(buyerId).select('name email');
+        const refreshedLink = await createOrderPaymentLink({
+          orderNumber: existingOrder.orderNumber,
+          productId: String(product._id),
+          productName: product.name,
+          price: product.price,
+          buyerId,
+          buyerName: buyer?.name,
+          buyerEmail: buyer?.email,
+        });
 
         existingOrder.payment = {
-          provider: 'stripe',
-          paymentIntentId: refreshedPaymentIntent.id,
+          provider: 'mamo',
+          paymentIntentId: refreshedLink.id,
+          paymentUrl: refreshedLink.payment_url,
           status: PAYMENT_STATUS.PENDING,
         };
         if (deliveryDetails) {
@@ -255,7 +285,11 @@ const checkoutOrder = async (
 
         await syncBuyerProfileFromDelivery(buyerId, deliveryDetails);
 
-        return { order: existingOrder, clientSecret: refreshedPaymentIntent.client_secret };
+        return {
+          order: existingOrder,
+          paymentUrl: refreshedLink.payment_url,
+          paymentLinkId: refreshedLink.id,
+        };
       }
     }
 
@@ -299,19 +333,129 @@ const checkoutOrder = async (
     throw new ApiError(StatusCodes.CONFLICT, 'This item is being purchased');
   }
 
-  let paymentIntent: Awaited<ReturnType<typeof createPaymentIntent>> | undefined;
+  let paymentLink: Awaited<ReturnType<typeof createMamoPaymentLink>> | undefined;
   try {
-    const customerId = await PaymentMethodService.getOrCreateCustomerId(buyerId);
-    paymentIntent = await createPaymentIntent(
-      product.price,
-      {
-        orderNumber,
-        productId: String(product._id),
-        buyerId,
-      },
-      `checkout:${orderNumber}`,
-      customerId,
-    );
+    const buyer = await User.findById(buyerId).select('name email +savedCards');
+    const verifiedSavedCard =
+      savedCardId &&
+      (buyer?.savedCards ?? []).find(c => c.id === savedCardId);
+
+    if (verifiedSavedCard) {
+      try {
+        const directCharge = await chargeMamoSavedCard({
+          cardId: verifiedSavedCard.id,
+          amount: product.price,
+          currency: config.mamo.currency,
+          idempotencyKey: `checkout-card:${orderNumber}:${verifiedSavedCard.id}`,
+        });
+        const chargeStatus = String(directCharge.status || '').toLowerCase();
+
+        if (chargeStatus === 'captured') {
+          const order = await Order.create({
+            orderNumber,
+            product: product._id,
+            buyer: buyerId,
+            seller: product.seller,
+            price: product.price,
+            platformFee,
+            sellerPayout,
+            note: note?.trim(),
+            deliveryDetails,
+            payment: {
+              provider: 'mamo',
+              paymentIntentId: directCharge.id,
+              mamoPaymentId: directCharge.id,
+              status: PAYMENT_STATUS.PAID,
+            },
+            payoutStatus: PAYOUT_STATUS.PENDING,
+            status: ORDER_STATUS.RESERVED,
+            statusHistory: [
+              { status: ORDER_STATUS.PENDING_PAYMENT, changedAt: new Date() },
+              { status: ORDER_STATUS.RESERVED, changedAt: new Date() },
+            ],
+          });
+
+          await synchronizeProductStatusMutation(
+            Product.findByIdAndUpdate(
+              product._id,
+              {
+                $set: { status: 'reserved', buyer: buyerId },
+                $unset: { reservationExpiresAt: 1 },
+              },
+              { new: true },
+            ),
+            { productId: product._id.toString(), status: 'reserved' },
+          );
+          await syncBuyerProfileFromDelivery(buyerId, deliveryDetails);
+          void NotificationEvent.paymentSucceeded(order);
+          void ConnectService.notifyPayoutRequiredForReservation(
+            order.seller.toString(),
+            order._id.toString(),
+          );
+          void NotificationEvent.wishlistAvailabilityChanged(
+            order.product.toString(),
+            false,
+            order._id.toString(),
+            [order.buyer.toString(), order.seller.toString()],
+          );
+
+          return {
+            order,
+            paymentStatus: 'captured',
+            paymentId: directCharge.id,
+          };
+        }
+
+        if (
+          chargeStatus === 'confirmation_required' &&
+          directCharge.redirect_url
+        ) {
+          const order = await Order.create({
+            orderNumber,
+            product: product._id,
+            buyer: buyerId,
+            seller: product.seller,
+            price: product.price,
+            platformFee,
+            sellerPayout,
+            note: note?.trim(),
+            deliveryDetails,
+            payment: {
+              provider: 'mamo',
+              paymentIntentId: directCharge.id,
+              mamoPaymentId: directCharge.id,
+              paymentUrl: directCharge.redirect_url,
+              status: PAYMENT_STATUS.PENDING,
+            },
+            payoutStatus: PAYOUT_STATUS.PENDING,
+            status: ORDER_STATUS.PENDING_PAYMENT,
+            statusHistory: [
+              { status: ORDER_STATUS.PENDING_PAYMENT, changedAt: new Date() },
+            ],
+          });
+
+          await syncBuyerProfileFromDelivery(buyerId, deliveryDetails);
+
+          return {
+            order,
+            paymentUrl: directCharge.redirect_url,
+            paymentLinkId: directCharge.id,
+          };
+        }
+      } catch (err) {
+        logger.warn('Direct saved card charge failed, falling back to Mamo payment link', err);
+      }
+    }
+
+    paymentLink = await createOrderPaymentLink({
+      orderNumber,
+      productId: String(product._id),
+      productName: product.name,
+      price: product.price,
+      buyerId,
+      buyerName: buyer?.name,
+      buyerEmail: buyer?.email,
+    });
 
     const order = await Order.create({
       orderNumber,
@@ -324,8 +468,9 @@ const checkoutOrder = async (
       note: note?.trim(),
       deliveryDetails,
       payment: {
-        provider: 'stripe',
-        paymentIntentId: paymentIntent.id,
+        provider: 'mamo',
+        paymentIntentId: paymentLink.id,
+        paymentUrl: paymentLink.payment_url,
         status: PAYMENT_STATUS.PENDING,
       },
       payoutStatus: PAYOUT_STATUS.PENDING,
@@ -337,10 +482,14 @@ const checkoutOrder = async (
 
     await syncBuyerProfileFromDelivery(buyerId, deliveryDetails);
 
-    return { order, clientSecret: paymentIntent.client_secret };
+    return {
+      order,
+      paymentUrl: paymentLink.payment_url,
+      paymentLinkId: paymentLink.id,
+    };
   } catch (error) {
-    if (paymentIntent) {
-      await cancelPaymentIntent(paymentIntent.id).catch(() => undefined);
+    if (paymentLink) {
+      await deactivateMamoPaymentLink(paymentLink.id).catch(() => undefined);
     }
     await synchronizeProductStatusMutation(
       Product.findOneAndUpdate(
@@ -394,13 +543,10 @@ const handlePaymentSucceeded = async (payment: SuccessfulPayment) => {
       productId: expectedOrder.product.toString(),
       buyerId: expectedOrder.buyer.toString(),
     },
-    config.stripe.currency,
+    config.mamo.currency,
   );
   if (!validPayment) {
-    await createRefund(
-      paymentIntentId,
-      `invalid-payment-refund:${expectedOrder._id.toString()}`,
-    );
+    await createMamoRefund(paymentIntentId).catch(() => undefined);
     await Order.findByIdAndUpdate(expectedOrder._id, {
       $set: {
         'payment.status': PAYMENT_STATUS.REFUNDED,
@@ -455,10 +601,7 @@ const handlePaymentSucceeded = async (payment: SuccessfulPayment) => {
       status: { $in: [ORDER_STATUS.CANCELLED] },
     });
     if (staleOrder) {
-      await createRefund(
-        paymentIntentId,
-        `late-payment-refund:${staleOrder._id.toString()}`,
-      );
+      await createMamoRefund(paymentIntentId).catch(() => undefined);
       const refundedOrder = await Order.findOneAndUpdate(
         {
           _id: staleOrder._id,
@@ -521,7 +664,7 @@ const handlePaymentFailed = async (paymentIntentId: string) => {
     order.status = ORDER_STATUS.CANCELLED;
     order.statusHistory.push({
       status: ORDER_STATUS.CANCELLED,
-      note: 'Payment failed on Stripe',
+      note: 'Payment failed on Mamo Pay',
       changedAt: new Date(),
     });
   }
@@ -543,30 +686,212 @@ const reconcilePendingOrder = async (order: any) => {
   if (
     !order ||
     order.status !== ORDER_STATUS.PENDING_PAYMENT ||
-    !order.payment?.paymentIntentId
+    !order.payment?.mamoPaymentId
   ) {
     return order;
   }
   try {
-    const paymentIntent = await stripeClient.paymentIntents.retrieve(
-      order.payment.paymentIntentId,
-    );
-    if (paymentIntent.status === 'succeeded') {
-      await handlePaymentSucceeded({
-        id: paymentIntent.id,
-        amountReceived: paymentIntent.amount_received,
-        currency: paymentIntent.currency,
-        metadata: paymentIntent.metadata,
-      });
+    const confirmed = await confirmMamoFromReturn({
+      transactionId: order.payment.mamoPaymentId,
+      paymentLinkId: order.payment.paymentIntentId,
+      orderNumber: order.orderNumber,
+    });
+    if (confirmed) {
       return await Order.findById(order._id)
         .populate('product')
         .populate('buyer', 'name email contact phone location country image avatar')
         .populate('seller', 'name email contact phone location country image avatar');
     }
   } catch (error) {
-    logger.warn('Failed to auto-reconcile pending order with Stripe', error);
+    logger.warn('Failed to auto-reconcile pending order with Mamo Pay', error);
   }
   return order;
+};
+
+type MamoSuccessfulPayment = {
+  paymentId: string;
+  paymentLinkId: string;
+  amount: number;
+  currency: string;
+  externalId?: string;
+  customData?: Record<string, string>;
+};
+
+const handleMamoPaymentSucceeded = async (payment: MamoSuccessfulPayment) => {
+  const expectedOrder = await Order.findOne(
+    payment.paymentLinkId
+      ? { 'payment.paymentIntentId': payment.paymentLinkId }
+      : payment.externalId
+        ? { orderNumber: payment.externalId }
+        : { _id: null },
+  );
+  if (!expectedOrder) return;
+
+  const amountValid =
+    Math.round(Number(payment.amount) * 100) ===
+    Math.round(expectedOrder.price * 100);
+  const currencyValid =
+    payment.currency.toUpperCase() === config.mamo.currency.toUpperCase();
+
+  if (!amountValid || !currencyValid) {
+    if (payment.paymentId) {
+      await createMamoRefund(payment.paymentId, payment.amount).catch(
+        () => undefined,
+      );
+    }
+    await Order.findByIdAndUpdate(expectedOrder._id, {
+      $set: {
+        'payment.status': PAYMENT_STATUS.REFUNDED,
+        'payment.mamoPaymentId': payment.paymentId,
+        status: ORDER_STATUS.CANCELLED,
+      },
+    });
+    await synchronizeProductStatusMutation(
+      Product.findOneAndUpdate(
+        { _id: expectedOrder.product, buyer: expectedOrder.buyer },
+        {
+          $set: { status: 'live' },
+          $unset: { buyer: 1, reservationExpiresAt: 1 },
+        },
+      ),
+      { productId: expectedOrder.product.toString(), status: 'live' },
+    );
+    void NotificationEvent.orderStatusChanged(
+      expectedOrder,
+      ORDER_STATUS.CANCELLED,
+    );
+    return;
+  }
+
+  const order = await Order.findOneAndUpdate(
+    {
+      _id: expectedOrder._id,
+      'payment.status': { $in: [PAYMENT_STATUS.PENDING, PAYMENT_STATUS.FAILED] },
+      status: ORDER_STATUS.PENDING_PAYMENT,
+    },
+    {
+      $set: {
+        'payment.status': PAYMENT_STATUS.PAID,
+        ...(payment.paymentId
+          ? { 'payment.mamoPaymentId': payment.paymentId }
+          : {}),
+        status: ORDER_STATUS.RESERVED,
+      },
+      $push: {
+        statusHistory: {
+          status: ORDER_STATUS.RESERVED,
+          changedAt: new Date(),
+        },
+      },
+    },
+    { new: true },
+  );
+
+  if (!order) {
+    const staleOrder = await Order.findOne({
+      _id: expectedOrder._id,
+      status: ORDER_STATUS.CANCELLED,
+    });
+    if (staleOrder && payment.paymentId) {
+      await createMamoRefund(payment.paymentId, payment.amount).catch(
+        () => undefined,
+      );
+      await Order.findByIdAndUpdate(staleOrder._id, {
+        $set: {
+          'payment.status': PAYMENT_STATUS.REFUNDED,
+          'payment.mamoPaymentId': payment.paymentId,
+        },
+      });
+    }
+    return;
+  }
+
+  await synchronizeProductStatusMutation(
+    Product.findByIdAndUpdate(order.product, {
+      $set: { status: 'reserved', buyer: order.buyer },
+      $unset: { reservationExpiresAt: 1 },
+    }),
+    { productId: order.product.toString(), status: 'reserved' },
+  );
+  void NotificationEvent.paymentSucceeded(order);
+  void ConnectService.notifyPayoutRequiredForReservation(
+    order.seller.toString(),
+    order._id.toString(),
+  );
+  void NotificationEvent.wishlistAvailabilityChanged(
+    order.product.toString(),
+    false,
+    order._id.toString(),
+    [order.buyer.toString(), order.seller.toString()],
+  );
+};
+
+const confirmMamoFromReturn = async (params: {
+  transactionId: string;
+  paymentLinkId?: string;
+  orderNumber?: string;
+}) => {
+  const mamoPayment = await retrieveMamoPayment(params.transactionId);
+  if (String(mamoPayment.status || '').toLowerCase() !== 'captured') {
+    return null;
+  }
+  await handleMamoPaymentSucceeded({
+    paymentId: mamoPayment.id,
+    paymentLinkId:
+      String(mamoPayment.payment_link_id || params.paymentLinkId || ''),
+    amount: Number(mamoPayment.amount ?? 0),
+    currency: String(mamoPayment.amount_currency || config.mamo.currency),
+    externalId:
+      (mamoPayment.external_id ? String(mamoPayment.external_id) : undefined) ||
+      params.orderNumber,
+    customData: (mamoPayment.custom_data || {}) as Record<string, string>,
+  });
+  if (mamoPayment.payment_method?.card_id) {
+    const paidOrder = await Order.findOne({
+      'payment.mamoPaymentId': mamoPayment.id,
+    }).select('buyer');
+    if (paidOrder?.buyer) {
+      await PaymentMethodService.saveCardFromMamoPayment(
+        paidOrder.buyer.toString(),
+        mamoPayment,
+      ).catch(() => undefined);
+    }
+  }
+  return mamoPayment;
+};
+
+const verifyMamoOrderPayment = async (
+  orderId: string,
+  userId: string,
+  transactionId?: string,
+) => {
+  const order = await Order.findById(orderId);
+  if (!order) {
+    throw new ApiError(StatusCodes.NOT_FOUND, 'Order not found');
+  }
+  if (order.buyer.toString() !== userId) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "You don't have permission to verify this order",
+    );
+  }
+  if (order.payment?.status === PAYMENT_STATUS.PAID) {
+    return order;
+  }
+
+  const txId = transactionId || order.payment?.mamoPaymentId;
+  if (txId) {
+    await confirmMamoFromReturn({
+      transactionId: txId,
+      paymentLinkId: order.payment?.paymentIntentId,
+      orderNumber: order.orderNumber,
+    });
+  }
+
+  return await Order.findById(orderId)
+    .populate('product')
+    .populate('buyer', 'name email contact phone location country image avatar')
+    .populate('seller', 'name email contact phone location country image avatar');
 };
 
 const confirmPayment = async (orderId: string, user: JwtPayload) => {
@@ -599,24 +924,17 @@ const confirmPayment = async (orderId: string, user: JwtPayload) => {
     );
   }
 
-  const paymentIntent = await stripeClient.paymentIntents.retrieve(
-    order.payment.paymentIntentId,
-  );
-
-  if (paymentIntent.status === 'succeeded') {
-    await handlePaymentSucceeded({
-      id: paymentIntent.id,
-      amountReceived: paymentIntent.amount_received,
-      currency: paymentIntent.currency,
-      metadata: paymentIntent.metadata,
+  if (order.payment.mamoPaymentId) {
+    await confirmMamoFromReturn({
+      transactionId: order.payment.mamoPaymentId,
+      paymentLinkId: order.payment.paymentIntentId,
+      orderNumber: order.orderNumber,
     });
-    return await Order.findById(orderId)
-      .populate('product')
-      .populate('buyer', 'name email contact phone location country image avatar')
-      .populate('seller', 'name email contact phone location country image avatar');
   }
-
-  return order;
+  return await Order.findById(orderId)
+    .populate('product')
+    .populate('buyer', 'name email contact phone location country image avatar')
+    .populate('seller', 'name email contact phone location country image avatar');
 };
 
 const toOrderListItem = (order: any) => {
@@ -735,7 +1053,7 @@ const getOrderById = async (orderId: string, user: JwtPayload) => {
     order,
     openIssue: latestIssue,
     viewer: { id: user.id, role: user.role },
-    currency: config.stripe.currency.toUpperCase(),
+    currency: config.mamo.currency.toUpperCase(),
   });
 };
 
@@ -853,7 +1171,7 @@ const getAllOrdersForAdmin = async (query: Record<string, unknown>) => {
       .populate('product')
       .populate('activeIssue', 'reason issueType outcome resolved')
       .populate('buyer', 'name email contact location phone')
-      .populate('seller', 'name email contact location phone stripeAccountId verified')
+      .populate('seller', 'name email contact location phone +mamoRecipientId verified')
       .lean(),
     orderQuery.getPaginationInfo(),
   ]);
@@ -861,7 +1179,9 @@ const getAllOrdersForAdmin = async (query: Record<string, unknown>) => {
   const result = rawResult.map((order: any) => {
     delete order.workflowLease;
     if (order.seller && typeof order.seller === 'object') {
-      order.seller.payoutsEnabled = Boolean(order.seller.stripeAccountId);
+      const hasRecipient = Boolean(order.seller.mamoRecipientId);
+      delete order.seller.mamoRecipientId;
+      order.seller.payoutsEnabled = hasRecipient;
     }
     return order;
   });
@@ -902,21 +1222,11 @@ const refundOrderPayment = async (
   refundAmount: number,
 ) => {
   if (order.payoutTransferId && order.payoutStatus === PAYOUT_STATUS.PAID) {
-    const reversal = await reverseSellerTransfer(
-      order.payoutTransferId,
-      order.sellerPayout,
-      order.orderNumber,
-    );
-    order.payoutReversalId = reversal.id;
     order.payoutStatus = PAYOUT_STATUS.REVERSED;
   }
 
-  if (order.payment.status === PAYMENT_STATUS.PAID) {
-    await createRefund(
-      order.payment.paymentIntentId,
-      `order-refund:${order._id.toString()}`,
-      refundAmount,
-    );
+  if (order.payment.status === PAYMENT_STATUS.PAID && order.payment.mamoPaymentId) {
+    await createMamoRefund(order.payment.mamoPaymentId, refundAmount);
     order.payment.status = PAYMENT_STATUS.REFUNDED;
   }
 
@@ -1024,10 +1334,9 @@ const updateOrderStatusWithinWorkflow = async (
     );
   } else if (REFUND_TRIGGER_STATUSES.includes(targetStatus)) {
     if (order.payment.status === PAYMENT_STATUS.PAID) {
-      await createRefund(
-        order.payment.paymentIntentId,
-        `order-refund:${order._id.toString()}`,
-      );
+      if (order.payment.mamoPaymentId) {
+        await createMamoRefund(order.payment.mamoPaymentId);
+      }
       order.payment.status = PAYMENT_STATUS.REFUNDED;
     }
     await synchronizeProductStatusMutation(
@@ -1139,7 +1448,7 @@ const confirmDeliveryAndPayout = async (orderId: string, adminId: string) =>
     }
 
     // A repeated request after a successful confirmation is safe and does not
-    // create another Stripe transfer or duplicate notifications.
+    // create another Mamo payout or duplicate notifications.
     if (
       order.status === ORDER_STATUS.DELIVERED &&
       order.payoutStatus === PAYOUT_STATUS.PAID
@@ -1164,18 +1473,11 @@ const confirmDeliveryAndPayout = async (orderId: string, adminId: string) =>
       );
     }
 
-    const seller = await User.findById(order.seller).select('+stripeAccountId');
-    if (!seller?.stripeAccountId) {
+    const seller = await User.findById(order.seller).select('+mamoRecipientId');
+    if (!seller?.mamoRecipientId) {
       throw new ApiError(
         StatusCodes.CONFLICT,
-        'Seller has not connected a Stripe payout account',
-      );
-    }
-    const account = await retrieveConnectedAccount(seller.stripeAccountId);
-    if (!account.details_submitted || !account.payouts_enabled) {
-      throw new ApiError(
-        StatusCodes.CONFLICT,
-        'Seller Stripe onboarding is incomplete or payouts are disabled',
+        'Seller has not connected a Mamo Pay payout account (IBAN)',
       );
     }
 
@@ -1184,21 +1486,24 @@ const confirmDeliveryAndPayout = async (orderId: string, adminId: string) =>
     await order.save();
 
     try {
-      // Stripe receives a per-order idempotency key in createSellerTransfer,
-      // so a retry after a network/database failure cannot pay twice.
-      const transfer = await createSellerTransfer(
-        order.sellerPayout,
-        seller.stripeAccountId,
-        order.orderNumber,
-        account.default_currency,
-      );
+      const payout = await createMamoPayout({
+        amount: order.sellerPayout,
+        reason: `Seller payout for order ${order.orderNumber}`,
+        recipientId: seller.mamoRecipientId,
+        idempotencyKey: `seller-payout:${order.orderNumber}`,
+      });
+      const transferId =
+        payout.disbursements?.[0]?.id ||
+        payout.disbursements?.[0]?.identifier ||
+        payout.id ||
+        `mamo-payout:${order.orderNumber}`;
 
       await synchronizeProductStatusMutation(
         Product.findByIdAndUpdate(order.product, { $set: { status: 'sold' } }),
         { productId: order.product.toString(), status: 'sold' },
       );
 
-      order.payoutTransferId = transfer.id;
+      order.payoutTransferId = transferId;
       order.payoutStatus = PAYOUT_STATUS.PAID;
       order.payoutFailureReason = undefined;
       order.status = ORDER_STATUS.DELIVERED;
@@ -1220,10 +1525,10 @@ const confirmDeliveryAndPayout = async (orderId: string, adminId: string) =>
       // can safely retry the same confirmation after the payout issue is fixed.
       order.payoutStatus = PAYOUT_STATUS.FAILED;
       order.payoutFailureReason =
-        error instanceof Error ? error.message : 'Stripe transfer failed';
+        error instanceof Error ? error.message : 'Mamo Pay payout failed';
       await order.save();
       const reason =
-        error instanceof Error ? error.message : 'Stripe transfer failed';
+        error instanceof Error ? error.message : 'Mamo Pay payout failed';
       throw new ApiError(
         StatusCodes.BAD_REQUEST,
         `Delivery confirmation and payout could not be completed: ${reason}`,
@@ -1243,18 +1548,11 @@ const paySeller = async (order: InstanceType<typeof Order>) => {
     throw new ApiError(StatusCodes.BAD_REQUEST, 'The buyer payment is not settled');
   }
 
-  const seller = await User.findById(order.seller).select('+stripeAccountId');
-  if (!seller?.stripeAccountId) {
+  const seller = await User.findById(order.seller).select('+mamoRecipientId');
+  if (!seller?.mamoRecipientId) {
     throw new ApiError(
       StatusCodes.CONFLICT,
-      'Seller has not connected a Stripe payout account',
-    );
-  }
-  const account = await retrieveConnectedAccount(seller.stripeAccountId);
-  if (!account.details_submitted || !account.payouts_enabled) {
-    throw new ApiError(
-      StatusCodes.CONFLICT,
-      'Seller Stripe onboarding is incomplete or payouts are disabled',
+      'Seller has not connected a Mamo Pay payout account (IBAN)',
     );
   }
 
@@ -1262,13 +1560,18 @@ const paySeller = async (order: InstanceType<typeof Order>) => {
   order.payoutFailureReason = undefined;
   await order.save();
   try {
-    const transfer = await createSellerTransfer(
-      order.sellerPayout,
-      seller.stripeAccountId,
-      order.orderNumber,
-      account.default_currency,
-    );
-    order.payoutTransferId = transfer.id;
+    const payout = await createMamoPayout({
+      amount: order.sellerPayout,
+      reason: `Seller payout for order ${order.orderNumber}`,
+      recipientId: seller.mamoRecipientId,
+      idempotencyKey: `seller-payout:${order.orderNumber}`,
+    });
+    const transferId =
+      payout.disbursements?.[0]?.id ||
+      payout.disbursements?.[0]?.identifier ||
+      payout.id ||
+      `mamo-payout:${order.orderNumber}`;
+    order.payoutTransferId = transferId;
     order.payoutStatus = PAYOUT_STATUS.PAID;
     await order.save();
     void NotificationEvent.payoutPaid(order);
@@ -1276,10 +1579,10 @@ const paySeller = async (order: InstanceType<typeof Order>) => {
   } catch (error) {
     order.payoutStatus = PAYOUT_STATUS.FAILED;
     order.payoutFailureReason =
-      error instanceof Error ? error.message : 'Stripe transfer failed';
+      error instanceof Error ? error.message : 'Mamo Pay payout failed';
     await order.save();
     const reason =
-      error instanceof Error ? error.message : 'Stripe transfer failed';
+      error instanceof Error ? error.message : 'Mamo Pay payout failed';
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
       `Seller payout could not be completed: ${reason}`,
@@ -1380,7 +1683,7 @@ const cancelOrder = async (orderIdOrProductId: string, buyerId: string) => {
         'The payment state changed; refresh the order and try again',
       );
     }
-    await cancelPaymentIntent(cancelled.payment.paymentIntentId).catch(
+    await deactivateMamoPaymentLink(cancelled.payment.paymentIntentId).catch(
       () => undefined,
     );
     await synchronizeProductStatusMutation(
@@ -1410,22 +1713,18 @@ const expirePendingOrders = async () => {
   });
 
   for (const candidate of expired) {
-    if (candidate.payment?.paymentIntentId) {
+    if (candidate.payment?.mamoPaymentId) {
       try {
-        const pi = await stripeClient.paymentIntents.retrieve(
-          candidate.payment.paymentIntentId,
-        );
-        if (pi.status === 'succeeded') {
-          await handlePaymentSucceeded({
-            id: pi.id,
-            amountReceived: pi.amount_received,
-            currency: pi.currency,
-            metadata: pi.metadata,
-          });
+        const confirmed = await confirmMamoFromReturn({
+          transactionId: candidate.payment.mamoPaymentId,
+          paymentLinkId: candidate.payment.paymentIntentId,
+          orderNumber: candidate.orderNumber,
+        });
+        if (confirmed) {
           continue; // Paid and secured, do not cancel!
         }
       } catch (err) {
-        logger.warn('Failed to verify payment intent before expiring order', err);
+        logger.warn('Failed to verify Mamo payment before expiring order', err);
       }
     }
 
@@ -1444,7 +1743,7 @@ const expirePendingOrders = async () => {
       { new: true },
     );
     if (!order) continue;
-    await cancelPaymentIntent(order.payment.paymentIntentId).catch(
+    await deactivateMamoPaymentLink(order.payment.paymentIntentId).catch(
       () => undefined,
     );
     await synchronizeProductStatusMutation(
@@ -1482,6 +1781,9 @@ const expirePendingOrders = async () => {
 export const OrderService = {
   checkoutOrder,
   handlePaymentSucceeded,
+  handleMamoPaymentSucceeded,
+  confirmMamoFromReturn,
+  verifyMamoOrderPayment,
   handlePaymentFailed,
   confirmPayment,
   getMyOrders,

@@ -3,7 +3,7 @@ const test = require('node:test');
 const { Types } = require('mongoose');
 const { User } = require('../dist/app/modules/user/user.model');
 const { CustomerService, customerStatusSchema } = require('../dist/app/modules/user/customer.service');
-const stripe = require('../dist/integrations/stripe');
+const mamo = require('../dist/integrations/mamo');
 const { NotificationService } = require('../dist/app/modules/notification/notification.service');
 
 test('customer status mutation requires a suspension reason and allows only a safe reactivation', () => {
@@ -42,13 +42,13 @@ test('customer listing exposes safe fields and honest payout status with bounded
   t.mock.method(User, 'aggregate', async value => {
     pipeline = value;
     return [{ count: [{ total: 1 }], items: [{ _id: new Types.ObjectId(), email: 'fixture@example.test',
-      stripeAccountId: 'acct_customer_fixture', failedAuthentications: 2, counterfeitItems: 0 }] }];
+      mamoRecipientId: 'REP-customer-fixture', failedAuthentications: 2, counterfeitItems: 0 }] }];
   });
-  t.mock.method(stripe, 'retrieveConnectedAccount', async () => ({ payouts_enabled: false }));
+  t.mock.method(mamo, 'retrieveMamoRecipient', async () => ({ id: 'REP-customer-fixture' }));
   const result = await CustomerService.list({ kind: 'sellers', search: '.*', limit: '9999' });
   assert.equal(result.pagination.limit, 100);
-  assert.equal(result.items[0].payoutStatus, 'verification_required');
-  assert.equal(result.items[0].stripeAccountId, undefined);
+  assert.equal(result.items[0].payoutStatus, 'verified');
+  assert.equal(result.items[0].mamoRecipientId, undefined);
   assert.equal(result.items[0].failedAuthentications, 2);
   assert.equal(result.items[0].counterfeitItems, 0);
   assert.equal(pipeline[0].$match.role, 'USER');

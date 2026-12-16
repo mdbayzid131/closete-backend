@@ -14,7 +14,7 @@ const { Issue } = require('../dist/app/modules/issue/issue.model');
 const { Product } = require('../dist/app/modules/product/product.model');
 const { User } = require('../dist/app/modules/user/user.model');
 const { NotificationEvent } = require('../dist/app/modules/notification/notification.event');
-const stripe = require('../dist/integrations/stripe');
+const mamo = require('../dist/integrations/mamo');
 
 function fixture(t) {
   const state = { transfers: 0, products: [], events: [], saves: [] };
@@ -29,7 +29,7 @@ function fixture(t) {
     sellerPayout: 2200,
     payoutStatus: 'pending',
     statusHistory: [],
-    payment: { status: 'paid', paymentIntentId: 'pi_delivery' },
+    payment: { provider: 'mamo', status: 'paid', paymentIntentId: 'MB-LINK-delivery' },
     save: async function () {
       state.saves.push({ status: this.status, payoutStatus: this.payoutStatus });
     },
@@ -41,19 +41,15 @@ function fixture(t) {
   t.mock.method(Order, 'findById', async () => state.order);
   t.mock.method(Issue, 'exists', async () => null);
   t.mock.method(User, 'findById', () => ({
-    select: async () => ({ stripeAccountId: 'acct_seller' }),
+    select: async () => ({ mamoRecipientId: 'REP-seller' }),
   }));
   t.mock.method(Product, 'findByIdAndUpdate', async (_id, update) => {
     state.products.push(update);
     return {};
   });
-  t.mock.method(stripe, 'retrieveConnectedAccount', async () => ({
-    details_submitted: true,
-    payouts_enabled: true,
-  }));
-  t.mock.method(stripe, 'createSellerTransfer', async () => {
+  t.mock.method(mamo, 'createMamoPayout', async () => {
     state.transfers += 1;
-    return { id: 'tr_delivery' };
+    return { disbursements: [{ id: 'tr_delivery' }] };
   });
   for (const name of ['orderStatusChanged', 'payoutPaid']) {
     t.mock.method(NotificationEvent, name, async () => state.events.push(name));
@@ -82,18 +78,18 @@ test('delivery confirmation pays once, sells the product and records delivery', 
 
 test('failed payout keeps the order dispatched and records an actionable failure', async t => {
   const f = fixture(t);
-  stripe.createSellerTransfer.mock.mockImplementationOnce(async () => {
+  mamo.createMamoPayout.mock.mockImplementationOnce(async () => {
     f.transfers += 1;
-    throw new Error('Stripe transfer unavailable');
+    throw new Error('Mamo payout unavailable');
   });
 
   await assert.rejects(
     OrderService.confirmDeliveryAndPayout(f.order._id.toString(), f.admin),
-    /Stripe transfer unavailable/,
+    /Mamo payout unavailable/,
   );
   assert.equal(f.order.status, 'dispatched');
   assert.equal(f.order.payoutStatus, 'failed');
-  assert.equal(f.order.payoutFailureReason, 'Stripe transfer unavailable');
+  assert.equal(f.order.payoutFailureReason, 'Mamo payout unavailable');
   assert.deepEqual(f.products, []);
   assert.deepEqual(f.events, []);
 });

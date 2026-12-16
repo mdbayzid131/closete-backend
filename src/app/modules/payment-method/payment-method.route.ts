@@ -23,6 +23,14 @@ router.post(
   PaymentMethodController.createSetupIntent,
 );
 
+router.post(
+  '/mamo/confirm',
+  auth(USER_ROLES.USER),
+  paymentMethodMutationLimiter,
+  validateRequest(PaymentMethodValidation.confirmMamoCardZodSchema),
+  PaymentMethodController.confirmMamoCard,
+);
+
 router.delete(
   '/:id',
   auth(USER_ROLES.USER),
