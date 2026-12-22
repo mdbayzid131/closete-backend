@@ -11,3 +11,5 @@ firebase-service-account.json
 /.runtime
 test-product-image.png
 test-proof-of-purchase.pdf
+# Local archive / notes / drafts (never push)
+/archive/
