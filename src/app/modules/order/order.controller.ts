@@ -148,7 +148,11 @@ const reportMissedCollection = catchAsync(
 
 const cancelOrder = catchAsync(async (req: Request, res: Response) => {
   const user = req.user as any;
-  const result = await OrderService.cancelOrder(req.params.id, user.id);
+  const onlyPending =
+    req.body?.onlyPending === true || req.query.onlyPending === 'true';
+  const result = await OrderService.cancelOrder(req.params.id, user.id, {
+    onlyPending,
+  });
 
   sendResponse(res, {
     success: true,

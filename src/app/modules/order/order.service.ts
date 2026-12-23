@@ -1605,7 +1605,11 @@ const reportMissedCollection = async (orderId: string, adminId: string, note?: s
     ORDER_OUTCOME.SELLER_UNAVAILABLE, note || 'Seller unavailable for collection', adminId);
   return { issue, cancelled: false, order: await Order.findById(orderId) };
 };
-const cancelOrder = async (orderIdOrProductId: string, buyerId: string) => {
+const cancelOrder = async (
+  orderIdOrProductId: string,
+  buyerId: string,
+  options?: { onlyPending?: boolean },
+) => {
   let order = mongoose.isValidObjectId(orderIdOrProductId)
     ? await Order.findById(orderIdOrProductId)
     : null;
@@ -1659,6 +1663,14 @@ const cancelOrder = async (orderIdOrProductId: string, buyerId: string) => {
   }
 
   if (order.status === ORDER_STATUS.PENDING_PAYMENT) {
+    const reconciled = await reconcilePendingOrder(order);
+    if (reconciled && reconciled.status !== ORDER_STATUS.PENDING_PAYMENT) {
+      throw new ApiError(
+        StatusCodes.CONFLICT,
+        'Payment has already been completed for this order',
+      );
+    }
+
     const cancelled = await Order.findOneAndUpdate(
       {
         _id: order._id,
@@ -1697,6 +1709,13 @@ const cancelOrder = async (orderIdOrProductId: string, buyerId: string) => {
       { productId: cancelled.product.toString(), status: 'live' },
     );
     return cancelled;
+  }
+
+  if (options?.onlyPending) {
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      'Payment has already been completed for this order',
+    );
   }
 
   return withOrderWorkflowLock(order._id.toString(), async () => {
