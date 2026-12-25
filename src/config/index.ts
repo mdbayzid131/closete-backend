@@ -114,7 +114,7 @@ const envSchema = z
     FIREBASE_SERVICE_ACCOUNT_KEY_BASE64: z.string().min(1).optional(),
     FIREBASE_WEB_PUSH_CREDENTIALS: z.string().min(20).max(4096).optional(),
     OPENAI_API_KEY: z.string().min(1),
-    PLATFORM_FEE_PERCENTAGE: z.coerce.number().min(0).max(100).default(12),
+    PLATFORM_FEE_PERCENTAGE: z.coerce.number().min(0).max(100).default(15),
     SELLER_STRIKE_SUSPENSION_THRESHOLD: z.coerce
       .number()
       .int()
