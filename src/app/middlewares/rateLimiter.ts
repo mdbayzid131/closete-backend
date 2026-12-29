@@ -1,6 +1,21 @@
+import crypto from 'crypto';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import type { Request } from 'express';
 import { isFixedTestOtpEmail } from '../../helpers/fixedTestOtp';
+
+const hasValidLoadTestKey = (req: Request): boolean => {
+  const configuredKey = process.env.LOAD_TEST_BYPASS_KEY?.trim();
+  if (!configuredKey || configuredKey.length < 16) return false;
+
+  const headerValue = req.headers['x-load-test-key'];
+  if (typeof headerValue !== 'string' || !headerValue) return false;
+
+  const expected = Buffer.from(configuredKey, 'utf8');
+  const provided = Buffer.from(headerValue.trim(), 'utf8');
+  if (expected.length !== provided.length) return false;
+
+  return crypto.timingSafeEqual(expected, provided);
+};
 
 const extractEmailForRateLimitKey = (req: Request): string => {
   const body = req.body as Record<string, unknown> | undefined | null;
@@ -19,7 +34,10 @@ export const apiLimiter = rateLimit({
   limit: 600,
   // Browser CORS preflight traffic does not perform application work and must
   // not consume the same quota as the request it is authorizing.
-  skip: (req: Request) => req.method === 'OPTIONS',
+  // An optional LOAD_TEST_BYPASS_KEY env var allows authorized load tests from
+  // a single runner IP without disabling limits for public traffic.
+  skip: (req: Request) =>
+    req.method === 'OPTIONS' || hasValidLoadTestKey(req),
   standardHeaders: true,
   legacyHeaders: false,
   message: {
