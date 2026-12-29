@@ -91,6 +91,7 @@ const envSchema = z
     AWS_REGION: z.string().min(1),
     AWS_BUCKET_NAME: z.string().min(1),
     AWS_CLOUDFRONT_DOMAIN: z.string().min(1),
+    AWS_S3_ENDPOINT: z.string().optional(),
     MAMO_API_KEY: z.string().min(1),
     MAMO_BASE_URL: z
       .string()
@@ -235,6 +236,7 @@ export default {
     region: env.AWS_REGION,
     bucketName: env.AWS_BUCKET_NAME,
     cloudfrontDomain: env.AWS_CLOUDFRONT_DOMAIN,
+    endpoint: env.AWS_S3_ENDPOINT?.trim() || '',
   },
   mamo: {
     apiKey: env.MAMO_API_KEY,

@@ -13,6 +13,9 @@ import config from '../config';
 
 const s3Client = new S3Client({
   region: config.aws.region as string,
+  ...(config.aws.endpoint
+    ? { endpoint: config.aws.endpoint, forcePathStyle: true }
+    : {}),
   credentials: {
     accessKeyId: config.aws.accessKeyId as string,
     secretAccessKey: config.aws.secretAccessKey as string,
